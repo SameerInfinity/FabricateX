@@ -82,13 +82,6 @@ backend:
   volumes: uploads directory persistent
 ```
 
-#### 3. **Frontend Service**
-```yaml
-frontend:
-  build: .
-  ports: 3000:3000
-  depends_on: backend
-  environment: API URL configured
 ```
 
 ---
