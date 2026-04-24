@@ -1,0 +1,200 @@
+name: Code Quality & Security
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
+  schedule:
+    # Run daily at 2 AM UTC
+    - cron: '0 2 * * *'
+
+jobs:
+  dependency-check:
+    name: Dependency Check
+    runs-on: ubuntu-latest
+    
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+          cache: 'npm'
+      
+      - name: Install dependencies
+        run: |
+          npm ci
+          cd backend && npm ci
+      
+      - name: Check frontend dependencies for vulnerabilities
+        run: |
+          echo "## Frontend Dependency Audit" >> $GITHUB_STEP_SUMMARY
+          npm audit --production 2>&1 | tee audit.txt || true
+          if grep -q "high\|critical" audit.txt; then
+            echo "⚠️ High/Critical vulnerabilities found in frontend" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "✅ No critical vulnerabilities in frontend" >> $GITHUB_STEP_SUMMARY
+          fi
+      
+      - name: Check backend dependencies for vulnerabilities
+        working-directory: ./backend
+        run: |
+          echo "## Backend Dependency Audit" >> $GITHUB_STEP_SUMMARY
+          npm audit --production 2>&1 | tee audit.txt || true
+          if grep -q "high\|critical" audit.txt; then
+            echo "⚠️ High/Critical vulnerabilities found in backend" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "✅ No critical vulnerabilities in backend" >> $GITHUB_STEP_SUMMARY
+          fi
+      
+      - name: Generate dependency report
+        run: |
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Installed Packages" >> $GITHUB_STEP_SUMMARY
+          echo "**Frontend:** $(npm list --depth=0 --json | jq '.dependencies | length')" >> $GITHUB_STEP_SUMMARY
+          echo "**Backend:** $(cd backend && npm list --depth=0 --json | jq '.dependencies | length')" >> $GITHUB_STEP_SUMMARY
+
+  lint-check:
+    name: Lint & Format Check
+    runs-on: ubuntu-latest
+    
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+          cache: 'npm'
+      
+      - name: Install dependencies
+        run: npm ci
+      
+      - name: Run ESLint
+        run: |
+          npm run lint 2>&1 | tee lint-report.txt || true
+          if [ -s lint-report.txt ]; then
+            echo "## Lint Issues Found" >> $GITHUB_STEP_SUMMARY
+            cat lint-report.txt >> $GITHUB_STEP_SUMMARY || true
+          else
+            echo "✅ No lint issues found" >> $GITHUB_STEP_SUMMARY
+          fi
+
+  sca-scan:
+    name: Software Composition Analysis
+    runs-on: ubuntu-latest
+    
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Run OWASP Dependency-Check
+        uses: dependency-check/Dependency-Check_Action@main
+        with:
+          project: 'FabricateX'
+          path: '.'
+          format: 'JSON'
+          args: >
+            --enableExperimental
+      
+      - name: Upload results
+        uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: dependency-check-report
+          path: reports/
+
+  container-scan:
+    name: Container Image Scan
+    runs-on: ubuntu-latest
+    
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Build backend image for scanning
+        run: docker build -t fabricatex-backend:test ./backend
+      
+      - name: Scan backend image with Trivy
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: 'fabricatex-backend:test'
+          format: 'sarif'
+          output: 'backend-trivy-results.sarif'
+          severity: 'CRITICAL,HIGH'
+      
+      - name: Build frontend image for scanning
+        run: docker build -t fabricatex-frontend:test .
+      
+      - name: Scan frontend image with Trivy
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: 'fabricatex-frontend:test'
+          format: 'sarif'
+          output: 'frontend-trivy-results.sarif'
+          severity: 'CRITICAL,HIGH'
+      
+      - name: Upload Trivy results
+        uses: github/codeql-action/upload-sarif@v2
+        if: always()
+        with:
+          sarif_file: |
+            backend-trivy-results.sarif
+            frontend-trivy-results.sarif
+          category: 'trivy'
+
+  docker-lint:
+    name: Dockerfile Linting
+    runs-on: ubuntu-latest
+    
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Lint backend Dockerfile
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: backend/Dockerfile
+          ignore: DL3008,DL3009
+      
+      - name: Lint frontend Dockerfile
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: Dockerfile
+          ignore: DL3008,DL3009
+
+  code-metrics:
+    name: Code Metrics & Coverage
+    runs-on: ubuntu-latest
+    
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+          cache: 'npm'
+      
+      - name: Install dependencies
+        run: |
+          npm ci
+          cd backend && npm ci
+      
+      - name: Generate metrics report
+        run: |
+          echo "## Code Metrics Report" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          
+          # Frontend metrics
+          echo "### Frontend" >> $GITHUB_STEP_SUMMARY
+          FRONTEND_FILES=$(find src -type f -name "*.jsx" -o -name "*.js" | wc -l)
+          FRONTEND_LINES=$(find src -type f \( -name "*.jsx" -o -name "*.js" \) -exec wc -l {} + | tail -1 | awk '{print $1}')
+          echo "- Files: $FRONTEND_FILES" >> $GITHUB_STEP_SUMMARY
+          echo "- Lines of Code: $FRONTEND_LINES" >> $GITHUB_STEP_SUMMARY
+          
+          # Backend metrics
+          echo "### Backend" >> $GITHUB_STEP_SUMMARY
+          BACKEND_FILES=$(find backend -type f -name "*.js" ! -path "*/node_modules/*" | wc -l)
+          BACKEND_LINES=$(find backend -type f -name "*.js" ! -path "*/node_modules/*" -exec wc -l {} + | tail -1 | awk '{print $1}')
+          echo "- Files: $BACKEND_FILES" >> $GITHUB_STEP_SUMMARY
+          echo "- Lines of Code: $BACKEND_LINES" >> $GITHUB_STEP_SUMMARY
