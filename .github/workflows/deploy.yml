@@ -16,11 +16,19 @@ on:
           - staging
           - production
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+permissions:
+  contents: read
+  packages: write
+  deployments: write
+
 jobs:
   deploy:
     name: Deploy Application
     runs-on: ubuntu-latest
-    environment: production
+    environment: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.environment || 'production' }}
     
     steps:
       - uses: actions/checkout@v4
@@ -63,8 +71,8 @@ jobs:
           context: ./backend
           push: true
           tags: |
-            ghcr.io/${{ github.repository }}-backend:${{ steps.version.outputs.version }}
-            ghcr.io/${{ github.repository }}-backend:latest
+            ghcr.io/sameerinfinity/fabricatex-backend:${{ steps.version.outputs.version }}
+            ghcr.io/sameerinfinity/fabricatex-backend:latest
           labels: |
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
             org.opencontainers.image.revision=${{ github.sha }}
@@ -78,8 +86,8 @@ jobs:
           file: ./Dockerfile
           push: true
           tags: |
-            ghcr.io/${{ github.repository }}-frontend:${{ steps.version.outputs.version }}
-            ghcr.io/${{ github.repository }}-frontend:latest
+            ghcr.io/sameerinfinity/fabricatex-frontend:${{ steps.version.outputs.version }}
+            ghcr.io/sameerinfinity/fabricatex-frontend:latest
           labels: |
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
             org.opencontainers.image.revision=${{ github.sha }}
@@ -87,6 +95,7 @@ jobs:
           cache-to: type=gha,mode=max
       
       - name: Create deployment
+        id: deployment
         uses: actions/github-script@v7
         with:
           script: |
@@ -100,6 +109,7 @@ jobs:
               required_contexts: []
             });
             
+            core.setOutput('deployment_id', deployment.data.id);
             console.log('Deployment created:', deployment.data.id);
       
       - name: Generate deployment summary
@@ -112,21 +122,28 @@ jobs:
           echo "**Branch:** ${{ github.ref_name }}" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "### Docker Images" >> $GITHUB_STEP_SUMMARY
-          echo "- Backend: \`ghcr.io/${{ github.repository }}-backend:${{ steps.version.outputs.version }}\`" >> $GITHUB_STEP_SUMMARY
-          echo "- Frontend: \`ghcr.io/${{ github.repository }}-frontend:${{ steps.version.outputs.version }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "- Backend: \`ghcr.io/sameerinfinity/fabricatex-backend:${{ steps.version.outputs.version }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "- Frontend: \`ghcr.io/sameerinfinity/fabricatex-frontend:${{ steps.version.outputs.version }}\`" >> $GITHUB_STEP_SUMMARY
       
-      - name: Notify deployment
+      - name: Update deployment status
         if: always()
         uses: actions/github-script@v7
         with:
           script: |
-            const status = context.payload.workflow_run?.conclusion || 'success';
-            const emoji = status === 'success' ? '✅' : '❌';
-            github.rest.issues.createComment({
+            const deploymentId = Number('${{ steps.deployment.outputs.deployment_id }}');
+            if (!deploymentId) {
+              console.log('No deployment id available');
+              return;
+            }
+
+            const state = '${{ job.status }}' === 'success' ? 'success' : 'failure';
+            await github.rest.repos.createDeploymentStatus({
               owner: context.repo.owner,
               repo: context.repo.repo,
-              issue_number: context.issue.number || null,
-              body: `${emoji} Deployment to ${{ steps.env.outputs.environment }} completed`
-            }).catch(() => {
-              console.log('No issue to comment on');
+              deployment_id: deploymentId,
+              state,
+              environment: '${{ steps.env.outputs.environment }}',
+              log_url: `${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}`
             });
+
+            console.log(`Deployment status updated: ${state}`);
